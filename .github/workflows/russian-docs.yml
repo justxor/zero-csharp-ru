@@ -44,7 +44,7 @@ jobs:
           python-version: '3.11'
       - name: Install offline translator
         run: |
-          pip install -q ctranslate2 sentencepiece requests
+          pip install -q beautifulsoup4 ctranslate2 sentencepiece requests
       - name: Translate prose and preserve code
         run: |
           python -u - <<'PY'
@@ -70,8 +70,8 @@ jobs:
           model = next(work.rglob('model.bin')).parent
           tokenizer = sp.SentencePieceProcessor(model_file=str(next(work.rglob('sentencepiece.model'))))
           tr = ct.Translator(str(model),device='cpu',compute_type='int8',intra_threads=4)
-          paths = [P(x) for x in subprocess.check_output(['git','ls-files','*.md'],text=True).splitlines() if not x.startswith(('ru/','.github/'))]
-          protected = re.compile(r'(`+[^`\n]+`+|!?\[[^\]]*\]\([^)]*\)|<[^>]*>|https?://\S+|\{\{.*?\}\}|\|)')
+          paths = [P(x) for x in subprocess.check_output(['git','ls-files','*.md'],text=True).splitlines() if not x.startswith('ru/')]
+          protected = re.compile(r'(`+[^`\n]+`+|!?\[|\]\([^)]*\)|\*\*|\b(?:C#|F#|Zero C#|ZeroScript|Zero|Linux|Windows|macOS|WebAssembly|UEFI|CUDA|GitHub|[A-Z][a-z]+[A-Z]\w*|[\w/-]+\.(?:cs|fs|sh|csproj))(?=\W|$)|\.NET|<[^>]*>|https?://\S+|\{\{.*?\}\}|\|)')
           parts = {}
           def split(line):
               prefix = re.match(r'^\s*(?:(?:#+|>|[-+*]|\d+\.)\s+)*',line)[0]
@@ -111,11 +111,24 @@ jobs:
                   elif line.lstrip().startswith(('```',chr(126)*3)) or (not i and line=='---'):
                       fence=line.strip()[:3]
                       page.append([line])
-                  elif line.startswith(('    ','\t','<!--',':::','[')) or not line.strip():
+                  elif line.startswith(('    ','\t','<!--',':::')) or not line.strip():
                       page.append([line])
                   else:
+                      if line.startswith('#'):
+                          anchor=re.sub(r'[^\w -]','',line.lstrip('# ').lower().replace('`','')).replace(' ','-')
+                          if anchor: page.append(['<a id="'+anchor+'"></a>'])
                       page.append(split(line))
               pages[path]=page
+          from bs4 import BeautifulSoup,Comment
+          htmls={}
+          for path in P('docs').rglob('*.html'):
+              dom=BeautifulSoup(path.read_text(),'html.parser')
+              if dom.html: dom.html['lang']='ru'
+              nodes=[]
+              for node in dom.find_all(string=True):
+                  if not node.parent or node.parent.name=='[document]' or isinstance(node,Comment) or node.find_parent(['script','style','pre','code','svg','kbd']): continue
+                  if node.strip(): nodes.append((node,split(str(node))))
+              htmls[path]=(dom,nodes)
           keys = sorted(parts,key=len)
           print(len(paths),'documents,',len(keys),'segments')
           for n in range(0,len(keys),64):
@@ -125,6 +138,18 @@ jobs:
                   text = tokenizer.decode(r.hypotheses[0]).strip()
                   parts[k]=text or k
               if n%1024==0: print(n,len(keys))
+          def render(row):
+              return ''.join(parts[x[0]] if isinstance(x,tuple) else x for x in row)
+          for path,(dom,nodes) in htmls.items():
+              for node,chunks in nodes: node.replace_with(render(chunks))
+              target=P('ru')/path
+              target.parent.mkdir(exist_ok=True,parents=True)
+              for elem in dom.select('[href],[src]'):
+                  for attr in ('href','src'):
+                      value=elem.get(attr,'')
+                      if value and (path.parent/value).is_file() and not value.endswith('.html'):
+                          elem[attr]=os.path.relpath(path.parent/value,target.parent)
+              target.write_text(str(dom))
           for path,page in pages.items():
               target=P('ru')/path
               target.parent.mkdir(exist_ok=True,parents=True)
@@ -133,17 +158,26 @@ jobs:
                   url=m[1]
                   if url.startswith(('#','/')) or ':' in url: return m[0]
                   dest=path.parent/url.split('#')[0]
-                  if dest.is_file() and dest.suffix!='.md':
+                  if dest.suffix=='.html' and dest.with_suffix('.md').is_file():
+                      return ']('+url.replace('.html','.md')+')'
+                  if dest.is_dir() and (dest/'index.md').is_file():
+                      return ']('+url.rstrip('/')+'/index.md)'
+                  if dest.is_file() and dest.suffix not in ('.md','.html'):
                       return ']('+os.path.relpath(dest,target.parent)+')'
                   return m[0]
-              result=re.sub(r'\]\(([^) ]+)\)',fix,result)
+              chunks=re.split(r'(?ms)(^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$)',result)
+              result=''.join(s if i%2 else re.sub(r'\]\(([^) ]+)\)',fix,s) for i,s in enumerate(chunks))
+              original=path.read_text()
+              blocks=r'(?ms)^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$'
+              assert re.findall(blocks,original)==re.findall(blocks,result),str(path)
               target.write_text('> Машинный перевод · [Оригинал]('+os.path.relpath(path,target.parent)+')\n\n'+result+'\n')
-          P('ru/INDEX-RU.md').write_text('# Документация Zero C#\n\nАвтоматический перевод. При расхождениях сверяйтесь с оригиналом.\n\n'+'\n'.join(f'- [{p}]({p})' for p in paths))
+          P('ru/INDEX-RU.md').write_text('# Документация Zero C#\n\nАвтоматический перевод. При расхождениях сверяйтесь с оригиналом.\n\n'+'\n'.join(f'- [{p}]({p})' for p in paths+list(htmls)))
           PY
       - uses: actions/upload-artifact@v4
         with:
           name: russian-docs
           path: ru/
+          include-hidden-files: true
           if-no-files-found: error
   save:
     needs: translate
