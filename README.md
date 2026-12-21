@@ -8,6 +8,12 @@
 
 Русская редакция [OnurGumus/zero-csharp](https://github.com/OnurGumus/zero-csharp). Компилятор bflat в режиме zero превращает C# и F# в машинный код. Для запуска нативной сборки устанавливать .NET не нужно. Для сборки по инструкции ниже понадобится SDK.
 
+## Документация на русском
+
+[Первый запуск](ru/docs/get-started/index.md) · [Перенос с .NET](ru/docs/from-dotnet/index.md) · [Учебный проект](ru/docs/tutorial/index.md) · [Память](ru/docs/how-to/memory/index.md) · [Все разделы](ru/INDEX-RU.md)
+
+Вводная глава переведена вручную. В остальных разделах используется машинный перевод. Если термин вызывает сомнения, откройте оригинал по ссылке в начале страницы.
+
 ## Старт
 
 На Linux, Windows или Mac с Apple Silicon установите [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0). Для первого опыта достаточно шаблона из NuGet.
