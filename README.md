@@ -29,6 +29,15 @@ dotnet build
 
 Для F# замените команду создания проекта на `dotnet new zero -lang F# -o Hello`. Версия шаблона из NuGet может отставать от исходников в этой ветке.
 
+## Полезные каналы в Telegram
+
+- 🖥 [C#](https://t.me/+83mJCqBS7FszYzAy) - сложные темы C# в картинках и коротких видео с примерами кода.
+- 🔥 [Задачи по C#](https://t.me/+PEgx9j5QWd9hY2Vi) - разборы кода подписчиков и задач с собеседований.
+- 🧠 [Machine Learning](https://t.me/+IikNImh3FuNmM2Ji) - как использовать ИИ для генерации кода и создания баз данных.
+- 🖥 [SQLHUB](https://t.me/+CUy_lIu9GKZlMGEy) - основы SQL и примеры запросов.
+
+🔝 [Подборка каналов для разработчиков на C++](https://t.me/addlist/CdBs5DLepLJmZjY6)
+
 ## Практикум
 
 ### Считаем ошибки сервера без Split и Substring
