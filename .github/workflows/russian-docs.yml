@@ -1,5 +1,11 @@
 name: Russian documentation and README checks
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the reviewed edition once (requires no existing ru directory)'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -29,6 +35,7 @@ jobs:
               assert result == str(expected)
           PY
   translate:
+    if: ${{ !inputs.publish }}
     runs-on: ubuntu-24.04
     timeout-minutes: 340
     steps:
@@ -197,3 +204,59 @@ jobs:
           git add -f -- ru/
           git commit -m "Русский перевод документации для проверки [skip ci]"
           git push origin HEAD:refs/heads/ru-docs-${{ github.run_id }}
+  publish:
+    if: inputs.publish && github.ref == 'refs/heads/master'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check and publish the reviewed Russian edition
+        run: |
+          set -eu
+          test ! -e ru
+          reviewed=caf98dbd55cd1fd966e1a932edef76604d456cfc
+          git diff --quiet HEAD "$(git merge-base HEAD "$reviewed")" -- README.md
+          git restore --source="$reviewed" --worktree -- ru README.md
+          python3 - <<'PY'
+          from pathlib import Path as P
+          import re, os, subprocess
+          index=P('ru/INDEX-RU.md')
+          sections=['Первый запуск','Перенос проектов с .NET','Как устроен Zero','Учебная викторина','Практические руководства','Память и время жизни объектов','Параллельное выполнение','Обработка ошибок','F#','Библиотеки','Сеть','Платформы','Ретрокомпьютеры','Производительность','Системные функции','Строки и текст','Веб-разработка','ZeroScript']
+          paths='get-started from-dotnet concepts tutorial how-to how-to/memory how-to/concurrency how-to/errors how-to/fsharp how-to/libraries how-to/network how-to/platforms how-to/retro how-to/speed how-to/system how-to/text how-to/web zeroscript'.split()
+          nav=['# Zero C# на русском','','[К репозиторию](../README.md) · [Первый запуск](docs/get-started/index.md)','','Вводная глава переведена вручную. Остальные страницы переведены автоматически и могут содержать ошибки. Блоки кода сверены с исходниками.','','## По темам','']
+          for title,path in zip(sections,paths,strict=True):
+              assert P(f'ru/docs/{path}/index.md').exists()
+              nav.append(f'- [{title}](docs/{path}/index.md)')
+          nav+=['','## Все файлы','','Имена файлов совпадают с исходниками. Для поиска по названию используйте Ctrl+F или ⌘F.','']
+          index.write_text('\n'.join(nav)+'\n'+'\n'.join(x for x in index.read_text().splitlines() if x.startswith('- ['))+'\n')
+          words={'Струна':'Строка','струна':'строка','струны':'строки','струну':'строку','струне':'строке','струн':'строк','мусорщик':'сборщик мусора','Мусорщик':'Сборщик мусора','в петле':'в цикле','петля':'цикл','временный охват':'временная область','Временный охват':'Временная область','On .NET':'В .NET','In .NET':'В .NET','двухдисковый заказ':'заказ из двух блюд','Восстановление временных объектов в цикле':'Освобождение памяти в конце каждой итерации','сборщик мусора мусора':'сборщик мусора',' or ':' или ',' and ':' и '}
+          def clean(s):
+              for old,new in words.items(): s=s.replace(old,new)
+              return s
+          count=blocks=0
+          pattern=r'(?ms)(^[ \t]*(?:```|~~~).*?^[ \t]*(?:```|~~~)[ \t]*$)'
+          for name in subprocess.check_output(['git','ls-files','*.md'],text=True).splitlines():
+              file=P('ru')/name
+              src=P(name).read_text()
+              data=file.read_text()
+              if name!='docs/get-started/index.md':
+                  data=re.sub(r'\A(> [^\n]+\n\n)---\n.*?\n---\n+',r'\1',data,count=1,flags=re.S)
+                  chunks=re.split(pattern,data)
+                  for i in range(0,len(chunks),2):
+                      tokens=re.split(r'(`+[^`\n]+`+|<[^>\n]+>|\]\([^)]+\)|https?://\S+)',chunks[i])
+                      chunks[i]=''.join(t if j%2 else clean(t) for j,t in enumerate(tokens))
+                  data=''.join(chunks)
+              assert re.findall(pattern,src)==re.findall(pattern,data),name
+              file.write_text(data)
+              count+=1
+              blocks+=len(re.findall(pattern,src))
+          print('Verified:',count,'Markdown files,',blocks,'code blocks')
+          PY
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f -- ru README.md
+          git commit -m "Опубликовать русский справочник с оглавлением по темам [skip ci]"
+          git push origin HEAD:refs/heads/master
