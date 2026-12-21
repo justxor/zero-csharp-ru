@@ -1,0 +1,165 @@
+name: Russian documentation and README checks
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  readme:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Compile the actual example and check the five inputs
+        run: |
+          dotnet new install ZeroCSharp.Templates
+          dotnet new zero -o "$RUNNER_TEMP/Hello"
+          python3 - <<'PY'
+          import pathlib, subprocess, os, re
+          project = pathlib.Path(os.environ['RUNNER_TEMP'])/'Hello'
+          src = pathlib.Path('README.md').read_text().split('```csharp\n')[1].split('```')[0]
+          for data, expected in [('200,503,,500,404,5xx,599,5000',3),('500',1),(',,,',0),('499,500,599,600',2),('50,5x0,5000, 503',0)]:
+              (project/'Program.cs').write_text(src.replace('200,503,,500,404,5xx,599,5000',data))
+              subprocess.run(['dotnet','build'],cwd=project,check=True)
+              exe = next(p for p in (project/'bin/Debug').rglob('Hello') if p.is_file())
+              result = subprocess.check_output([exe],text=True).strip()
+              print(repr(data),result)
+              assert result == str(expected)
+          PY
+  translate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Inventory
+        run: |
+          git ls-files '*.md' | wc -l
+          git ls-files -z '*.md' | xargs -0 wc -w | tail -1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install offline translator
+        run: |
+          pip install -q ctranslate2 sentencepiece requests
+      - name: Translate prose and preserve code
+        run: |
+          python -u - <<'PY'
+          import subprocess, pathlib, re, requests, zipfile, tempfile, os
+          import ctranslate2 as ct, sentencepiece as sp
+          P = pathlib.Path
+          def get(url):
+              response = requests.get(url,timeout=180)
+              response.raise_for_status()
+              return response
+          packages = get('https://raw.githubusercontent.com/argosopentech/argospm-index/main/index.json').json()
+          pkg = next(p for p in packages if p['from_code']=='en' and p['to_code']=='ru' and p.get('type','translate')=='translate')
+          work = P(tempfile.mkdtemp())
+          archive = work/'model.zip'
+          for url in pkg['links']:
+              try:
+                  archive.write_bytes(get(url).content)
+                  if zipfile.is_zipfile(archive): break
+              except requests.RequestException as err:
+                  print(err)
+          with zipfile.ZipFile(archive) as z:
+              z.extractall(work)
+          model = next(work.rglob('model.bin')).parent
+          tokenizer = sp.SentencePieceProcessor(model_file=str(next(work.rglob('sentencepiece.model'))))
+          tr = ct.Translator(str(model),device='cpu',compute_type='int8',intra_threads=4)
+          paths = [P(x) for x in subprocess.check_output(['git','ls-files','*.md'],text=True).splitlines() if not x.startswith(('ru/','.github/'))]
+          protected = re.compile(r'(`+[^`\n]+`+|!?\[[^\]]*\]\([^)]*\)|<[^>]*>|https?://\S+|\{\{.*?\}\}|\|)')
+          parts = {}
+          def split(line):
+              prefix = re.match(r'^\s*(?:(?:#+|>|[-+*]|\d+\.)\s+)*',line)[0]
+              chunks = [prefix]
+              for i,s in enumerate(protected.split(line[len(prefix):])):
+                  if i%2 or not re.search(r'[a-zA-Z]{2}',s) or re.search('[А-Яа-я]',s):
+                      chunks.append(s)
+                      continue
+                  for piece in re.findall(r'.{1,300}(?:\s+|$)|\S+',s):
+                      key = piece.strip()
+                      if len(key)<3 or not re.search('[a-zA-Z]',key) or len(key)>300:
+                          chunks.append(piece)
+                          continue
+                      parts[key] = None
+                      chunks.extend([piece[:len(piece)-len(piece.lstrip())],(key,),piece[len(piece.rstrip()):]])
+              return chunks
+          pages = {}
+          for path in paths:
+              lines = []
+              block = None
+              join = False
+              for line in path.read_text().splitlines():
+                  plain = bool(re.match(r'^[A-Za-z]',line)) and not block
+                  if join and plain and not lines[-1].endswith('  '):
+                      lines[-1] += ' '+line
+                  else:
+                      lines.append(line)
+                  join = plain
+                  if block and line.strip().startswith(block): block=None
+                  elif not block and line.lstrip().startswith(('```',chr(126)*3)): block=line.strip()[:3]
+              fence = None
+              page = []
+              for i,line in enumerate(lines):
+                  if fence:
+                      page.append([line])
+                      if line.strip().startswith(fence): fence=None
+                  elif line.lstrip().startswith(('```',chr(126)*3)) or (not i and line=='---'):
+                      fence=line.strip()[:3]
+                      page.append([line])
+                  elif line.startswith(('    ','\t','<!--',':::','[')) or not line.strip():
+                      page.append([line])
+                  else:
+                      page.append(split(line))
+              pages[path]=page
+          keys = sorted(parts,key=len)
+          print(len(paths),'documents,',len(keys),'segments')
+          for n in range(0,len(keys),64):
+              group = keys[n:n+64]
+              batch = tr.translate_batch([tokenizer.encode(k,out_type=str) for k in group],beam_size=1,max_decoding_length=200)
+              for k,r in zip(group,batch):
+                  text = tokenizer.decode(r.hypotheses[0]).strip()
+                  parts[k]=text or k
+              if n%1024==0: print(n,len(keys))
+          for path,page in pages.items():
+              target=P('ru')/path
+              target.parent.mkdir(exist_ok=True,parents=True)
+              result='\n'.join(''.join(parts[x[0]] if isinstance(x,tuple) else x for x in row) for row in page)
+              def fix(m):
+                  url=m[1]
+                  if url.startswith(('#','/')) or ':' in url: return m[0]
+                  dest=path.parent/url.split('#')[0]
+                  if dest.is_file() and dest.suffix!='.md':
+                      return ']('+os.path.relpath(dest,target.parent)+')'
+                  return m[0]
+              result=re.sub(r'\]\(([^) ]+)\)',fix,result)
+              target.write_text('> Машинный перевод · [Оригинал]('+os.path.relpath(path,target.parent)+')\n\n'+result+'\n')
+          P('ru/INDEX-RU.md').write_text('# Документация Zero C#\n\nАвтоматический перевод. При расхождениях сверяйтесь с оригиналом.\n\n'+'\n'.join(f'- [{p}]({p})' for p in paths))
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: russian-docs
+          path: ru/
+          if-no-files-found: error
+  save:
+    needs: translate
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: russian-docs
+          path: ru/
+      - name: Save the translated Markdown on a review branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -f -- ru/
+          git commit -m "Русский перевод документации для проверки [skip ci]"
+          git push origin HEAD:refs/heads/ru-docs-${{ github.run_id }}
